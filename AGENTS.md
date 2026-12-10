@@ -2,78 +2,94 @@
 
 ## Stack & layout
 
-- NestJS 10 + TypeORM 0.3 + PostgreSQL; TypeScript compiled to CommonJS (`tsconfig.json`).
-- Package manager is **pnpm** (Dockerfile and `pnpm-lock.yaml` are authoritative; a `package-lock.json` also exists but is not used by the scripts).
+- NestJS 10 + TypeORM 0.3 + PostgreSQL, TypeScript → CommonJS (`tsconfig.json`, target ES2021).
+- pnpm is authoritative (`packageManager: pnpm@12.16.1`, `pnpm-lock.yaml`). `package-lock.json` exists but nothing uses it. Node `>=20 <25`.
 - Code lives in `src/modules/<domain>/` as `*.entity.ts`, `dto/`, `*.service.ts`, `*.controller.ts`, `*.module.ts`. Register new modules in `src/app.module.ts`.
-- Shared building blocks: `src/common/` (base/owned entities, enums, decimal transformer, guards, decorators, filters), `src/config/` (env validation), `src/database/` (data source, migrations, seed script).
+- Shared code: `src/common/` (base/owned entities, enums, decimal transformer, guards, decorators, filters, interceptors), `src/config/` (env validation + shared DB/TLS config), `src/database/` (data source, migrations, seeds).
 
 ## Commands
 
 ```bash
 pnpm install
-pnpm run start:dev     # watch mode, API at http://localhost:${PORT}/api
-pnpm run build         # nest build -> dist/
-pnpm run start:prod    # node dist/main
-pnpm run seed          # ts-node src/database/seeds/seed.ts (uses SEED_* env vars)
-pnpm run migration:run        # CLI sobre src/database/data-source.ts (ts-node)
+docker compose up -d db        # local Postgres 16 on :5432 (matches DB_* defaults)
+pnpm run start:dev             # watch, http://localhost:${PORT}/api
+pnpm run build                 # nest build -> dist/
+pnpm run start:prod            # node dist/main
+pnpm run seed                  # ts-node src/database/seeds/seed.ts
+pnpm run migration:run         # CLI on src/database/data-source.ts (ts-node)
 pnpm run migration:revert
 pnpm run migration:generate -- src/database/migrations/Name
-pnpm run migration:run:prod   # CLI sobre dist/database/data-source.js (requiere pnpm build)
-pnpm run migration:revert:prod
+pnpm run migration:run:prod    # CLI on dist/database/data-source.js (run build first)
+pnpm run migrate:deploy        # node dist/database/migrate.js (baseline-aware runner)
+pnpm run test                  # ts-node + node:test (mapper spec; no jest)
 ```
 
-- There is **no test, lint, or format script/config**. Verify changes with `pnpm run build` plus manual HTTP calls.
-- `PORT` comes from `.env` (currently `4002`); Swagger is at `/api/docs` and is disabled when `NODE_ENV=production`.
-- All routes are under the `/api` global prefix.
-- `GET /api/health` (público) hace `SELECT 1`; es el health check de Render y no pasa por RBAC.
+- **No lint, format, or typecheck script/config.** `pnpm run test` runs only `src/modules/statement-import/services/statement-mapper.service.spec.ts`; verify everything else with `pnpm run build` plus manual HTTP calls. `*.spec.ts` is excluded from the build via `tsconfig.build.json`.
+- `pnpm run seed` boots a full Nest app context, so it needs valid env (notably `JWT_SECRET`).
+- Swagger is served at `/api/docs` only when `NODE_ENV !== 'production'`. All routes use the `/api` prefix. `PORT` falls back to `4002`; the server binds `0.0.0.0`.
+- Global `ThrottlerGuard` allows **120 requests/minute per IP** (`app.module.ts`).
+
+## Local env gotchas
+
+- `validateEnv` (`src/config/env.validation.ts`) throws at boot unless `JWT_SECRET` is **≥32 chars**. This applies to `start:dev`, `start:prod`, and `pnpm run seed`.
+- `JWT_EXPIRES_IN` is present in `.env`/`.env.example` but is **ignored**: `AuthService.signPair` hardcodes `expiresIn: '1d'` for both access and refresh tokens.
+- The checked-out `.env` points at a **Neon** database with `DB_SYNCHRONIZE=true`, so local runs write to a real remote DB. For a throwaway DB, start `docker compose up -d db` and set `DB_HOST=localhost` (or unset `DATABASE_URL`, which takes precedence).
+- CORS: in dev any origin is reflected; in production only `CORS_ORIGINS` (comma-separated) is allowed.
 
 ## Auth & RBAC
 
 - JWT is enforced globally (`JwtAuthGuard` in `app.module.ts`); opt out per handler/class with `@Public()`.
-- Auth routes are `POST /api/auth/registro`, `POST /api/auth/login`, `POST /api/auth/refresh`, `GET /api/auth/profile` — **not** the `/auth/register` and `/auth/me` paths the README mentions.
-- Use `@UsuarioActual()` (alias `@CurrentUser()`) to get the caller. Its normalized `userId` comes from `userId`/`sub`/`id`; `JwtStrategy` re-loads the user and recomputes RBAC permissions on every request.
-- RBAC model: `roles` (integer id) → `role_screens` (CRUD flags) → `screens`; permissions are embedded in the JWT at login/refresh. `AdminGuard` is only applied to `/users`; `/roles`, `/screens`, and `/role-screens` currently require JWT only, so add `AdminGuard` yourself for new admin-only routes.
-- Registration auto-assigns the first active non-admin role and seeds the default category catalog.
+- Routes are `POST /api/auth/registro`, `POST /api/auth/login`, `POST /api/auth/refresh`, `GET /api/auth/profile` — **not** the `/auth/register` and `/auth/me` paths the README claims.
+- `@UsuarioActual()` (alias `@CurrentUser()`) returns the caller with a normalized `userId` (`userId`/`sub`/`id`).
+- `JwtStrategy.validate` re-loads the user and rebuilds `permisos` from `roles`/`role_screens`/`screens` on **every request** (one extra DB read per call). An inactive user is rejected even with a valid token.
+- RBAC: `roles` (integer id) → `role_screens` (CRUD flags) → `screens`. Admin roles get every active screen with full CRUD; normal roles only get assigned screens. Permissions are also embedded in the JWT at login/refresh.
+- `AdminGuard` is applied only to `/users`. `/roles`, `/screens`, and `/role-screens` require JWT only — add `AdminGuard` yourself for new admin-only routes.
+- Registration assigns `PermisosService.defaultRoleId()` (first active non-admin role) and seeds the default category catalog.
 
 ## Data & API conventions
 
-- User-scoped entities extend `OwnedEntity` (adds `userId`, FK cascade); others extend `AppBaseEntity` (UUID id + timestamptz timestamps).
-- Services take `userId` as the first argument and must validate that referenced accounts/categories/debts belong to that user. Never trust ids from the request alone.
-- Money columns are `DECIMAL(14,2)` mapped to `number` via `decimalTransformer`; round computed values with `round2` from `common/decimal.transformer`. Enums live in `src/common/enums.ts`.
-- Success responses are wrapped by `TransformInterceptor`: `{ message, ...data }`, arrays become `{ message, items: [...] }`. Decorate handlers with `@ResponseMessage()` and `@ApiGlobalResponse()`; do not hand-build the envelope. Errors are normalized by `HttpExceptionFilter` to `{ statusCode, message, path, timestamp }`.
-- Two pagination styles coexist: newer catalog endpoints (`/users`, `/roles`, `/screens`, `/role-screens`, `/notifications`, `/categories`) expose `GET .../paginado` with `PaginationQueryDto` (`pagina`, `registros`, `buscar`); other lists (e.g. transactions) use `page`/`limit`. Match the surrounding controller.
-- `GET /api/exports/*` writes PDF/XLSX buffers directly with `@Res()`, bypassing the response interceptor.
-- DTO/field naming mixes English and Spanish (e.g. `concept`, `pagina`, `buscar`). `ValidationPipe` uses `whitelist` + `forbidNonWhitelisted`, so unknown fields return 400.
+- User-scoped entities extend `OwnedEntity` (adds indexed `userId` + FK `ON DELETE CASCADE`); others extend `AppBaseEntity` (UUID id + timestamptz timestamps).
+- Services take `userId` first and must verify that referenced accounts/categories/debts belong to that user. Never trust ids from the request alone.
+- Money is `DECIMAL(14,2)` mapped to `number` via `decimalTransformer`; round computed values with `round2` (`src/common/decimal.transformer.ts`). Domain enums live in `src/common/enums.ts`; unique violations become 409 via `rethrowUnique`.
+- Success responses are wrapped by `TransformInterceptor`: `{ message, ...data }`, arrays → `{ message, items }`. Decorate handlers with `@ResponseMessage()` + `@ApiGlobalResponse()` instead of hand-building the envelope. Errors are normalized by `HttpExceptionFilter` to `{ statusCode, message, path, timestamp }`.
+- Two pagination DTOs coexist: `PaginationQueryDto` (`src/common/dto/pagination-query.dto.ts`, `pagina`/`registros`/`buscar`, used by `/users`, `/roles`, `/screens`, `/role-screens`, `/notifications`, `/categories` `GET .../paginado`) and `PaginationDto` (`src/common/pagination.dto.ts`, `page`/`limit`). Paginated services return `{ data, total }`. Match the surrounding controller.
+- `ValidationPipe` uses `whitelist` + `forbidNonWhitelisted` + `transform`, so unknown fields return 400 and query strings are coerced.
+- `GET /api/exports/*` (`dashboard/pdf|xlsx`, `transactions/pdf|xlsx`) writes buffers via `@Res()` and bypasses the response interceptor.
+- Naming mixes English and Spanish (`concept`, `pagina`, `buscar`); follow the file you are editing.
 
-## Database gotchas
+## Statement import (bank PDFs)
 
-- `DATABASE_URL` takes precedence over `DB_*` values. `.env` is gitignored; the local `.env` points at a Neon database.
-- TLS se resuelve en `src/config/database.config.ts` (compartido por `app.module.ts`, `src/database/data-source.ts` y el runner de migraciones): `DB_SSL` explícito manda; si no, `sslmode` de la URL; si tampoco, se detecta por host (TLS en dominios remotos tipo Neon/Render externo, sin TLS en `localhost`, `host.docker.internal`, nombres de un solo label como `db` o `dpg-xxxx-a` de Render interno). Neon exige TLS, así que una URL sin `?sslmode=require` también funciona.
-- Runner de migraciones para contenedores: `src/database/migrate.ts` → `dist/database/migrate.js` (`pnpm build`). Hace **baseline** de `InitialSchema` cuando ya existe `users` y de `AddSavingsGoalEntries` cuando ya existe `savings_goal_entries` (caso de bases creadas con `DB_SYNCHRONIZE=true`), y luego aplica las pendientes; la migración RBAC es idempotente (`IF NOT EXISTS`).
+- Module `src/modules/statement-import/`: `POST /api/statement-imports/parse` → returns `importId` + editable drafts; `POST /api/statement-imports/:id/commit` saves them inside one `DataSource.transaction`. Preview state lives in `statement_imports` (jsonb), not memory.
+- The LLM adapter is behind `STATEMENT_EXTRACTION_CLIENT` (`OpenAiStatementExtractionClient` by default: OpenAI Responses API + strict `json_schema`, PDF as `input_file`, no SDK). Configure `STATEMENT_LLM_API_KEY`/`BASE_URL`/`MODEL`; without a key `parse` returns 503.
+- `StatementMapperService` is pure (no DB) and owns the domain rules: merchant rules before AI, `income` vs non-`income` categories, transfers without `categoryId`, direction→type, balance reconciliation and duplicate detection. `pnpm run test` covers it.
+- `merchant_rules` is a per-user table applied before the model suggestion; `parse` also accepts ad-hoc rules in `merchantRules`.
+- `main.ts` raises the JSON body limit to 20 MB so `pdfBase64`/`text` payloads work; the multipart `file` path is capped at 15 MB.
+
+## Database & migrations
+
+- `DATABASE_URL` overrides the `DB_*` values. TLS is resolved once in `src/config/database.config.ts` (shared by `app.module.ts`, `data-source.ts`, and `migrate.ts`): explicit `DB_SSL` wins, then `sslmode` in the URL, then host detection (TLS for public domains like Neon; none for `localhost`, `host.docker.internal`, single-label hosts such as `db`/`dpg-xxxx-a`, `.local`/`.internal`).
 - Dev relies on `DB_SYNCHRONIZE=true`; env validation rejects it when `NODE_ENV=production`.
-- Las migraciones hoy cubren todo el esquema: `InitialSchema`, `AddSavingsGoalEntries` y `AddRbacNotificationsAndCalendar` (roles, screens, role_screens, `users.roleId`, notifications, budget_calendar_events). En una base nueva, `migration:run` crea el esquema completo.
-- `schema:log` sigue reportando drift cosmético (nombres de constraints/índices explícitos vs. hashes de TypeORM). No rompe el deploy, pero revisa el SQL antes de generar una migración nueva.
-- Migrations use `uuid_generate_v4()`, so Postgres needs the `uuid-ossp` extension (la crean las migraciones con `CREATE EXTENSION IF NOT EXISTS`).
+- Four migrations cover the whole schema: `InitialSchema`, `AddSavingsGoalEntries`, `AddRbacNotificationsAndCalendar`, `AddStatementImports` (`statement_imports` + `merchant_rules`). On a fresh DB, `migration:run` creates everything. They use `uuid_generate_v4()`, so `uuid-ossp` is required (migrations create it with `IF NOT EXISTS`).
+- `src/database/migrate.ts` is the container runner: it baselines `InitialSchema` when `users` already exists and `AddSavingsGoalEntries` when `savings_goal_entries` exists (DBs created with synchronize), then applies pending migrations. The RBAC migration is idempotent (`IF NOT EXISTS`).
+- `data-source.ts` loads entities via glob `src/**/*.entity.{ts,js}`, so new entities are picked up automatically there; the Nest app uses `autoLoadEntities` via `TypeOrmModule.forFeature` in each module.
+- `schema:log` still reports cosmetic drift (explicit constraint/index names vs TypeORM hashes). Review the generated SQL before committing a new migration.
 
 ## Seeding
 
-- `pnpm run seed` creates/updates `SEED_USER_EMAIL` as admin, base accounts/categories, and (when `SEED_DEMO_DATA=true`) October 2025 demo data used to validate dashboard totals (income 20,100, expenses 26,619, net -6,519).
-- `GET /api/seed` is **public** and runs a different, idempotent seeder (`SeedService` + `src/modules/seed/data/inicio.ts`) that also creates roles, screens, role-screen permissions, and users such as `superAdmin@god.com`. Use it when you need the full RBAC catalog; avoid hitting it against a real database. It never truncates.
+- `pnpm run seed` creates `SEED_USER_EMAIL` if missing (via `AuthService.register`, so it also gets default categories) and then forces the `Administrador` role. It also creates base accounts and, with `SEED_DEMO_DATA=true`, Oct-2025 demo data. Expected dashboard totals: income **20,100**, expenses **26,619**, net **-6,519**, liquidity **20,830**.
+- `GET /api/seed` is **public** and runs a different, idempotent seeder (`SeedService` + `src/modules/seed/data/inicio.ts`) that also creates roles, screens, role-screen permissions, and users such as `superAdmin@god.com`. It never truncates but does write a lot; avoid pointing it at real data.
+- In production `GET /api/seed` requires header `x-seed-token` equal to `SEED_TOKEN`; if `SEED_TOKEN` is unset it always returns 401.
 
-## Repo quirks worth knowing
+## Docker & Render
 
-- `README.md` contains unresolved merge-conflict markers and is outdated (wrong auth paths, port 3001, `/reports`-only view). Treat code + `package.json` as truth.
-- Two dashboard surfaces exist: `/api/dashboard/*` is the richer, current one (used by PDF/XLSX exports); `/api/reports/*` (`dashboard`, `budget-overview`, `analytics`) is the older summary API.
-- Domain nesting to be aware of: budget calendar lives at `/api/budgets/calendar` (module under `budgets/calendar/`); savings goals expose `/api/savings-goals/:id/deposits|withdrawals|entries`; users catalog endpoints are admin-only.
-- `Dockerfile` es multi-stage: instala deps con `pnpm install --frozen-lockfile` (build) y `--prod` (runtime), compila `dist/` y arranca con `docker-entrypoint.sh` como usuario `node`. `pnpm-workspace.yaml` es obligatorio en la imagen porque declara `allowBuilds` (sin él pnpm 11+ falla con `ERR_PNPM_IGNORED_BUILDS`).
-- `docker-entrypoint.sh` corre `migration:run` (con reintentos, `MIGRATION_ATTEMPTS`/`MIGRATION_RETRY_SECONDS`) salvo `RUN_MIGRATIONS=false`, y luego `node dist/main.js`. Como Render no ofrece `preDeployCommand` en el plan free, las migraciones se aplican al arrancar el contenedor.
-- `.dockerignore` excluye `node_modules`, `dist`, `.env` y docs: el build no depende de archivos del host.
+- `Dockerfile` is multi-stage: build installs with `pnpm install --frozen-lockfile`, runtime with `--prod`; runs `docker-entrypoint.sh` as user `node`. `pnpm-workspace.yaml` is **required** in the image because it declares `allowBuilds` (without it pnpm 11+ fails with `ERR_PNPM_IGNORED_BUILDS`).
+- `docker-entrypoint.sh` runs `node dist/database/migrate.js` with retries (`MIGRATION_ATTEMPTS`/`MIGRATION_RETRY_SECONDS`) unless `RUN_MIGRATIONS=false`, then `exec node dist/main.js`. It exits 1 if migrations keep failing, so deploys fail instead of booting with an incomplete schema.
+- `.dockerignore` excludes `node_modules`, `dist`, `.env`, and docs: the build must not depend on host files.
+- `render.yaml` defines the Docker web service `capital-flow-api` (`plan: free`, health check `/api/health`). It does **not** create a database; `DATABASE_URL` (Neon) is set in the dashboard. `JWT_SECRET` and `SEED_TOKEN` are generated by Render; `CORS_ORIGINS` and `DATABASE_URL` are manual.
+- `GET /api/health` is public, runs `SELECT 1`, and bypasses RBAC; it is Render's health check.
 
-## Despliegue en Render
+## Repo quirks
 
-- `render.yaml` define el web service Docker `capital-flow-api` (health check `/api/health`, `plan: free`). No crea base de datos: usa la Neon existente vía `DATABASE_URL` (definida a mano en el dashboard; acepta la URL con o sin `?sslmode=require`).
-- `RUN_MIGRATIONS=true`: el runner `dist/database/migrate.js` detecta si la base ya existía (baseline) y solo aplica lo pendiente, por lo que funciona tanto con Neon como con una base nueva. Si el contenedor no puede migrar, sale con código 1 y el deploy se marca fallido en lugar de arrancar con esquema incompleto.
-- Neon exige TLS. `resolveSsl` lo activa automáticamente en hosts remotos; si usas un Postgres propio sin TLS en un host con dominio, define `DB_SSL=false`.
-- Variables mínimas a definir en el dashboard: `DATABASE_URL` (Neon) y `CORS_ORIGINS` (URL del frontend, separadas por coma). `JWT_SECRET` y `SEED_TOKEN` se generan solos con `generateValue: true`.
-- En producción `GET /api/seed` exige el header `x-seed-token` igual a `SEED_TOKEN`; sin esa variable siempre responde 401.
-- Render inyecta `PORT`; el contenedor escucha en `0.0.0.0` y usa `4002` solo como fallback local.
+- `README.md` starts with unresolved merge-conflict markers and is stale (wrong auth paths, port 3001, `/reports`-only view). Trust code + `package.json`.
+- Two dashboard surfaces: `/api/dashboard/*` is the richer, current one (used by PDF/XLSX exports); `/api/reports/*` (`dashboard`, `budget-overview`, `analytics`) is the older summary API.
+- Non-obvious nesting: budget calendar at `/api/budgets/calendar` (module in `budgets/calendar/`); savings goals expose `/api/savings-goals/:id/deposits|withdrawals|entries`.

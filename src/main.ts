@@ -8,13 +8,21 @@ import { HttpExceptionFilter } from './common/filters/http-exception.filter';
 import { TransformInterceptor } from './common/interceptors/transform.interceptor';
 
 async function bootstrap() {
-  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  // Desactiva los parsers por defecto (100 KB) y registra los nuestros abajo,
+  // para aceptar estados de cuenta en base64/texto.
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    bodyParser: false,
+  });
   const isProd = process.env.NODE_ENV === 'production';
 
   // Render terminates TLS at its proxy; trust the first proxy hop so rate
   // limiting and logs see the real client IP instead of the proxy address.
   app.set('trust proxy', 1);
   app.enableShutdownHooks();
+
+  // Los estados de cuenta pueden llegar como base64/texto en JSON.
+  app.useBodyParser('json', { limit: '20mb' });
+  app.useBodyParser('urlencoded', { limit: '20mb', extended: true });
 
   app.use(helmet({ contentSecurityPolicy: isProd }));
   const fallbackOrigins =

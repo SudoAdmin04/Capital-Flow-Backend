@@ -21,6 +21,7 @@ import { RolesModule } from './modules/roles/roles.module';
 import { SavingsGoalsModule } from './modules/savings-goals/savings-goals.module';
 import { ScreensModule } from './modules/screens/screens.module';
 import { SeedModule } from './modules/seed/seed.module';
+import { StatementImportModule } from './modules/statement-import/statement-import.module';
 import { TransactionsModule } from './modules/transactions/transactions.module';
 import { UsersModule } from './modules/users/users.module';
 
@@ -56,6 +57,7 @@ import { UsersModule } from './modules/users/users.module';
     RoleScreensModule,
     NotificationsModule,
     SeedModule,
+    StatementImportModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: ThrottlerGuard },
