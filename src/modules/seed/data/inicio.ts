@@ -204,6 +204,21 @@ export const screens: SeedScreen[] = [
     module: 'finanzas',
     parentRef: 4,
   },
+  {
+    name: 'Estados de cuenta',
+    path: '/estados-cuenta',
+    icon: 'i-lucide-file-scan',
+    order: 55,
+    module: 'finanzas',
+  },
+  {
+    name: 'Historial de estados de cuenta',
+    path: '/estados-cuenta/historial',
+    icon: 'i-lucide-history',
+    order: 56,
+    module: 'finanzas',
+    parentRef: 19,
+  },
 ];
 
 export const pantallas = screens;
