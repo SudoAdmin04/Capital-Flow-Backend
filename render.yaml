@@ -36,3 +36,17 @@ services:
       # automática por host no aplica a tu proveedor.
       - key: DB_SSL
         sync: false
+      # Analizador de estados de cuenta (IA).
+      # La API key es un secreto: se define en el dashboard (sync: false) y
+      # nunca debe commitearse. Sin ella, POST /statement-imports/parse responde 503.
+      - key: STATEMENT_LLM_API_KEY
+        sync: false
+      # Modelo y endpoint del proveedor compatible con la API de Responses.
+      - key: STATEMENT_LLM_MODEL
+        value: gpt-4.1-mini
+      - key: STATEMENT_LLM_BASE_URL
+        value: "https://api.openai.com/v1"
+      - key: STATEMENT_LLM_TIMEOUT_MS
+        value: "90000"
+      - key: STATEMENT_LLM_MAX_OUTPUT_TOKENS
+        value: "16000"
