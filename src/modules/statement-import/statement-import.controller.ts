@@ -38,17 +38,24 @@ export class StatementImportController {
   })
   @ApiBody({
     description:
-      'Multipart con `file` (PDF) o JSON con `pdfBase64`/`text`. `merchantRules` puede ser un arreglo o un string JSON.',
+      'Recomendado: multipart con `file` (PDF). Alternativa JSON: `pdfBase64` o `text`. ' +
+      'Los campos opcionales pueden omitirse. `merchantRules` en multipart es un string JSON (ej. `[]`).',
     schema: {
       type: 'object',
       properties: {
-        file: { type: 'string', format: 'binary' },
-        accountId: { type: 'string', format: 'uuid' },
-        text: { type: 'string' },
-        pdfBase64: { type: 'string' },
-        fileName: { type: 'string' },
-        holderName: { type: 'string' },
-        merchantRules: { type: 'string', description: 'Arreglo JSON de reglas' },
+        file: { type: 'string', format: 'binary', description: 'Estado de cuenta en PDF (máx. 15 MB).' },
+        accountId: {
+          type: 'string',
+          format: 'uuid',
+          description: 'Cuenta propia (opcional). Obtén tus cuentas en GET /api/accounts.',
+        },
+        holderName: { type: 'string', description: 'Titular declarado (opcional).' },
+        fileName: { type: 'string', description: 'Nombre del archivo (opcional).' },
+        merchantRules: {
+          type: 'string',
+          description: 'Arreglo JSON de reglas. Ejemplo: [] o [{"pattern":"netflix","concept":"Netflix"}]',
+          example: '[]',
+        },
         includeSubAccounts: { type: 'boolean', default: true },
       },
     },

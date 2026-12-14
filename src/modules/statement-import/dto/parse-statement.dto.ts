@@ -15,6 +15,17 @@ const toOptionalBoolean = ({ value }: { value: unknown }) => {
 };
 
 /**
+ * En multipart todos los campos llegan como texto. Un campo vacío debe
+ * comportarse como "no enviado" para que la validación opcional no falle.
+ */
+const emptyToUndefined = ({ value }: { value: unknown }) => {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  return trimmed.length ? trimmed : undefined;
+};
+
+/**
  * Body de `POST /statement-imports/parse`.
  *
  * Se acepta multipart (`file` PDF) o JSON (`pdfBase64` / `text`).
@@ -23,10 +34,12 @@ const toOptionalBoolean = ({ value }: { value: unknown }) => {
 export class ParseStatementDto {
   @ApiPropertyOptional({
     description:
-      'Cuenta propia a la que pertenece el estado de cuenta. Si se omite se infiere por CLABE/últimos 4/institución del encabezado.',
+      'Cuenta propia a la que pertenece el estado de cuenta. Si se omite (o no pertenece al usuario) se infiere por CLABE/últimos 4/institución del encabezado. Obtén tus cuentas en `GET /api/accounts`.',
     format: 'uuid',
+    example: '',
   })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsUUID()
   accountId?: string;
 
@@ -34,6 +47,7 @@ export class ParseStatementDto {
     description: 'Texto plano del estado de cuenta (alternativa al PDF).',
   })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsString()
   text?: string;
 
@@ -41,11 +55,13 @@ export class ParseStatementDto {
     description: 'PDF en base64 (alternativa al multipart `file`). Sin el prefijo data: si se incluye, se limpia.',
   })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsString()
   pdfBase64?: string;
 
   @ApiPropertyOptional({ description: 'Nombre del PDF (solo informativo).', maxLength: 200 })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsString()
   @MaxLength(200)
   fileName?: string;
@@ -55,17 +71,22 @@ export class ParseStatementDto {
     maxLength: 160,
   })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsString()
   @MaxLength(160)
   holderName?: string;
 
   @ApiPropertyOptional({
     description:
-      'Reglas previas de comercio/concepto (JSON o string JSON en multipart). Tienen prioridad sobre la sugerencia del modelo.',
+      'Reglas previas de comercio/concepto. En multipart envíalo como string JSON, ej. ' +
+      '[{"pattern":"netflix","concept":"Netflix","categoryId":"<uuid>"}]. En JSON puede ser un arreglo. ' +
+      'Tienen prioridad sobre la sugerencia del modelo.',
     type: 'array',
     items: { type: 'object' },
+    example: [],
   })
   @IsOptional()
+  @Transform(emptyToUndefined)
   merchantRules?: unknown;
 
   @ApiPropertyOptional({

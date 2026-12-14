@@ -110,9 +110,9 @@ export class StatementImportService {
     const requested = dto.accountId
       ? accountCatalog.find((account) => account.id === dto.accountId)
       : undefined;
-    if (dto.accountId && !requested) {
-      throw new BadRequestException('La cuenta indicada no existe o no pertenece al usuario.');
-    }
+    // Un `accountId` que no pertenece al usuario no rompe el parse: se ignora
+    // y se intenta inferir la cuenta desde el encabezado del documento.
+    const ignoredAccountId = dto.accountId && !requested ? dto.accountId : undefined;
     const active = accountCatalog.filter((account) => account.isActive);
     const provisional = requested ?? (active.length === 1 ? active[0] : null);
 
@@ -130,7 +130,7 @@ export class StatementImportService {
     const statementAccount = this.mapper.resolveStatementAccount(
       accountCatalog,
       extraction.header,
-      dto.accountId ?? provisional?.id,
+      requested?.id ?? provisional?.id,
     );
 
     const context: MappingContext = {
@@ -144,6 +144,13 @@ export class StatementImportService {
     };
 
     const mapping = this.mapper.map(extraction, context);
+
+    if (ignoredAccountId) {
+      mapping.checks.issues.push('account_id_ignored');
+      mapping.checks.notes.push(
+        `El accountId enviado (${ignoredAccountId}) no pertenece al usuario; se infirió la cuenta desde el encabezado.`,
+      );
+    }
 
     if (mapping.drafts.length) {
       const existing = await this.loadExistingTransactions(userId, mapping.drafts);
@@ -390,20 +397,28 @@ export class StatementImportService {
     return undefined;
   }
 
-  /** Reglas ad-hoc enviadas en el parse (JSON o string JSON en multipart). */
+  /** Reglas ad-hoc enviadas en el parse (arreglo o string JSON en multipart). */
   private normalizeRules(value: unknown): MerchantRuleCatalogItem[] {
     if (value === undefined || value === null || value === '') return [];
 
     let parsed: unknown = value;
     if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (!trimmed || trimmed === 'null') return [];
       try {
-        parsed = JSON.parse(value);
+        parsed = JSON.parse(trimmed);
       } catch {
-        throw new BadRequestException('`merchantRules` debe ser un JSON válido.');
+        throw new BadRequestException(
+          '`merchantRules` debe ser un arreglo JSON válido. Ejemplo: [{"pattern":"netflix","concept":"Netflix","categoryId":"<uuid>"}]. ' +
+            'Si no usas reglas, omite el campo.',
+        );
       }
     }
+    if (parsed === null) return [];
     if (!Array.isArray(parsed)) {
-      throw new BadRequestException('`merchantRules` debe ser un arreglo.');
+      throw new BadRequestException(
+        '`merchantRules` debe ser un arreglo JSON. Ejemplo: [{"pattern":"netflix","categoryId":"<uuid>"}].',
+      );
     }
 
     const rules: MerchantRuleCatalogItem[] = [];
