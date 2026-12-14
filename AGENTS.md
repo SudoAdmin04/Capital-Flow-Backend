@@ -60,6 +60,7 @@ pnpm run test                  # ts-node + node:test (mapper spec; no jest)
 ## Statement import (bank PDFs)
 
 - Module `src/modules/statement-import/`: `POST /api/statement-imports/parse` → returns `importId` + editable drafts; `POST /api/statement-imports/:id/commit` saves them inside one `DataSource.transaction`. Preview state lives in `statement_imports` (jsonb), not memory.
+- History: `GET /api/statement-imports` (paginated `pagina`/`registros`/`buscar` + `status`/`accountId`, response `{ message, data, total }`) and `GET /api/statement-imports/:id` (stored header, drafts, checks, committed IDs).
 - The LLM adapter is behind `STATEMENT_EXTRACTION_CLIENT` (`OpenAiStatementExtractionClient` by default: OpenAI Responses API + strict `json_schema`, PDF as `input_file`, no SDK). Configure `STATEMENT_LLM_API_KEY`/`BASE_URL`/`MODEL`; without a key `parse` returns 503.
 - `StatementMapperService` is pure (no DB) and owns the domain rules: merchant rules before AI, `income` vs non-`income` categories, transfers without `categoryId`, direction→type, balance reconciliation and duplicate detection. `pnpm run test` covers it.
 - `merchant_rules` is a per-user table applied before the model suggestion; `parse` also accepts ad-hoc rules in `merchantRules`.

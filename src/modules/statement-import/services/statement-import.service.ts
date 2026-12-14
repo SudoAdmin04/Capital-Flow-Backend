@@ -15,6 +15,7 @@ import { Transaction } from '../../transactions/transaction.entity';
 import { CreateTransactionDto } from '../../transactions/dto/transaction.dto';
 import { CommitStatementImportDto } from '../dto/commit-statement-import.dto';
 import { ParseStatementDto } from '../dto/parse-statement.dto';
+import { QueryStatementImportsDto } from '../dto/query-statement-import.dto';
 import {
   AccountCatalogItem,
   CategoryCatalogItem,
@@ -279,6 +280,95 @@ export class StatementImportService {
         skippedInvalid: invalid,
       };
     });
+  }
+
+  /** Historial paginado de importaciones del usuario. */
+  async findAll(userId: string, query: QueryStatementImportsDto) {
+    const pagina = Math.max(1, Number(query.pagina) || 1);
+    const registros = Math.min(100, Math.max(1, Number(query.registros) || 10));
+
+    const qb = this.imports
+      .createQueryBuilder('si')
+      .where('si.userId = :userId', { userId })
+      .orderBy('si.createdAt', 'DESC')
+      .skip((pagina - 1) * registros)
+      .take(registros);
+
+    if (query.status) qb.andWhere('si.status = :status', { status: query.status });
+    if (query.accountId) qb.andWhere('si."accountId" = :accountId', { accountId: query.accountId });
+
+    const buscar = query.buscar?.trim();
+    if (buscar) {
+      qb.andWhere(
+        `(si.header->>'bank' ILIKE :buscar
+          OR si.header->>'accountNumberMasked' ILIKE :buscar
+          OR si.header->>'last4' ILIKE :buscar
+          OR si.header->>'holderName' ILIKE :buscar
+          OR si.header->>'periodFrom' ILIKE :buscar
+          OR si.header->>'periodTo' ILIKE :buscar
+          OR si."accountId" IN (
+            SELECT a.id FROM accounts a
+            WHERE a."userId" = :userId AND a.name ILIKE :buscar
+          ))`,
+        { buscar: `%${buscar}%` },
+      );
+    }
+
+    const [rows, total] = await qb.getManyAndCount();
+    const accounts = await this.accounts.find({ where: { userId }, select: ['id', 'name'] });
+    const nameById = new Map(accounts.map((account) => [account.id, account.name]));
+    const data = rows.map((row) => this.toSummary(row, nameById.get(row.accountId) ?? null));
+    return { data, total };
+  }
+
+  /** Detalle de una importación (preview guardado + estado del commit). */
+  async findOne(userId: string, id: string) {
+    const record = await this.imports.findOne({ where: { id, userId } });
+    if (!record) throw new NotFoundException('Importación no encontrada.');
+    const account = await this.accounts.findOne({ where: { id: record.accountId, userId } });
+    return this.toDetail(record, account?.name ?? null);
+  }
+
+  private toSummary(record: StatementImport, accountName: string | null) {
+    const counts = record.checks?.counts;
+    const header = record.header;
+    return {
+      id: record.id,
+      accountId: record.accountId,
+      accountName,
+      status: record.status,
+      bank: header?.bank ?? null,
+      currency: header?.currency ?? null,
+      accountNumberMasked: header?.accountNumberMasked ?? null,
+      last4: header?.last4 ?? null,
+      periodFrom: header?.periodFrom ?? null,
+      periodTo: header?.periodTo ?? null,
+      openingBalance: header?.openingBalance ?? null,
+      closingBalance: header?.closingBalance ?? null,
+      counts: {
+        movements: counts?.movements ?? 0,
+        drafts: counts?.drafts ?? 0,
+        rejected: counts?.rejected ?? 0,
+        needsReview: counts?.needsReview ?? 0,
+        possibleDuplicates: counts?.possibleDuplicates ?? 0,
+      },
+      balance: record.checks?.balance ?? null,
+      issues: record.checks?.issues ?? [],
+      committedAt: record.committedAt,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+    };
+  }
+
+  private toDetail(record: StatementImport, accountName: string | null) {
+    return {
+      ...this.toSummary(record, accountName),
+      header: record.header,
+      drafts: record.drafts,
+      checks: record.checks,
+      notes: record.extraction?.notes ?? [],
+      committedTransactionIds: record.committedTransactionIds,
+    };
   }
 
   // ------------------------------------------------------------------

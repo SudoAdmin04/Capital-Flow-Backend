@@ -2,7 +2,8 @@ import { AccountType, CategoryKind, DebtDirection, DebtStatus } from '../../../c
 import { CreateTransactionDto } from '../../transactions/dto/transaction.dto';
 import { StatementDirection, StatementMovementKind } from './statement-extraction.dto';
 
-export type StatementImportStatus = 'parsed' | 'committed' | 'failed';
+export const STATEMENT_IMPORT_STATUSES = ['parsed', 'committed', 'failed'] as const;
+export type StatementImportStatus = (typeof STATEMENT_IMPORT_STATUSES)[number];
 
 /** Cuenta propia tal como la ve el mapper (sin relaciones ni timestamps). */
 export interface AccountCatalogItem {

@@ -1,9 +1,11 @@
 import {
   Body,
   Controller,
+  Get,
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
@@ -14,8 +16,11 @@ import { ResponseMessage } from '../../common/decorators/response-message.decora
 import { AuthUser, UsuarioActual } from '../../common/decorators/usuario-actual.decorator';
 import { CommitStatementImportDto } from './dto/commit-statement-import.dto';
 import { ParseStatementDto } from './dto/parse-statement.dto';
+import { QueryStatementImportsDto } from './dto/query-statement-import.dto';
 import {
   StatementCommitResponseDto,
+  StatementImportDetailResponseDto,
+  StatementImportSummaryResponseDto,
   StatementParseResponseDto,
 } from './dto/statement-import-response.dto';
 import { StatementImportService, UploadedPdfFile } from './services/statement-import.service';
@@ -73,6 +78,45 @@ export class StatementImportController {
     @UploadedFile() file?: UploadedPdfFile,
   ) {
     return this.service.parse(user.userId, dto, file);
+  }
+
+  @Get()
+  @ApiOperation({
+    summary: 'Listar el historial de estados de cuenta importados',
+    description:
+      'Devuelve una página del historial de importaciones del usuario, ordenada por fecha de creación descendente. ' +
+      'Permite filtrar por estado (`parsed`/`committed`/`failed`) y por cuenta, y buscar por banco, cuenta/CLABE/últimos 4, titular o periodo.',
+  })
+  @ResponseMessage('Historial de estados de cuenta obtenido exitosamente')
+  @ApiGlobalResponse({
+    status: 200,
+    description: 'Historial paginado de importaciones de estados de cuenta.',
+    type: StatementImportSummaryResponseDto,
+    isArray: true,
+    paginated: true,
+    message: 'Historial de estados de cuenta obtenido exitosamente',
+  })
+  findAll(@UsuarioActual() user: AuthUser, @Query() query: QueryStatementImportsDto) {
+    return this.service.findAll(user.userId, query);
+  }
+
+  @Get(':id')
+  @ApiOperation({
+    summary: 'Obtener el detalle de una importación de estado de cuenta',
+    description:
+      'Devuelve el encabezado detectado, los borradores mapeados, los chequeos y los IDs de las transacciones creadas (si ya se confirmó). ' +
+      'Útil para reabrir el preview desde el historial y confirmar o corregir.',
+  })
+  @ApiParam({ name: 'id', description: 'UUID de la importación devuelto por `parse` o `GET /statement-imports`.', format: 'uuid' })
+  @ResponseMessage('Importación de estado de cuenta obtenida exitosamente')
+  @ApiGlobalResponse({
+    status: 200,
+    description: 'Detalle completo de la importación.',
+    type: StatementImportDetailResponseDto,
+    message: 'Importación de estado de cuenta obtenida exitosamente',
+  })
+  findOne(@UsuarioActual() user: AuthUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.service.findOne(user.userId, id);
   }
 
   @Post(':id/commit')
